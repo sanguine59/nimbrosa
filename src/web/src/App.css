@@ -73,6 +73,11 @@
   }
 }
 
+.notice-error {
+  border-left-color: #dc2626;
+  margin-bottom: 12px;
+}
+
 /* --- stats -------------------------------------------------------------- */
 
 .stats {

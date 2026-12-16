@@ -4,11 +4,13 @@ import { SAMPLE_COMPLAINTS } from '../lib/seed'
 interface ComposerProps {
   disabled: boolean
   threshold: number
+  /** Live mode: the server's SIMILARITY_THRESHOLD applies, not the slider. */
+  live: boolean
   onThresholdChange: (value: number) => void
   onSubmit: (text: string) => void
 }
 
-export function Composer({ disabled, threshold, onThresholdChange, onSubmit }: ComposerProps) {
+export function Composer({ disabled, threshold, live, onThresholdChange, onSubmit }: ComposerProps) {
   const [text, setText] = useState('')
 
   const submit = () => {
@@ -22,7 +24,15 @@ export function Composer({ disabled, threshold, onThresholdChange, onSubmit }: C
     <section className="panel composer">
       <header className="panel-head">
         <h2>Incoming complaint</h2>
-        <p className="muted">Stands in for a webhook delivery to the ingest endpoint.</p>
+        <p className="muted">
+          {live ? (
+            <>
+              Sent to <code>POST /api/complaints</code> and run by the server pipeline.
+            </>
+          ) : (
+            'Stands in for a webhook delivery to the ingest endpoint.'
+          )}
+        </p>
       </header>
 
       <textarea
@@ -56,6 +66,7 @@ export function Composer({ disabled, threshold, onThresholdChange, onSubmit }: C
         <label className="threshold">
           <span>
             SIMILARITY_THRESHOLD <strong>{threshold.toFixed(2)}</strong>
+            {live && ' · set on the server'}
           </span>
           <input
             type="range"
@@ -63,7 +74,7 @@ export function Composer({ disabled, threshold, onThresholdChange, onSubmit }: C
             max={0.95}
             step={0.01}
             value={threshold}
-            disabled={disabled}
+            disabled={disabled || live}
             onChange={(event) => onThresholdChange(Number(event.target.value))}
           />
         </label>

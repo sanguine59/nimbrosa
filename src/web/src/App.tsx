@@ -4,8 +4,13 @@ import { RawFeed } from './components/RawFeed'
 import { ReportList } from './components/ReportList'
 import { Stats } from './components/Stats'
 import { TraceView } from './components/TraceView'
-import { API_BASE_URL, fetchLiveState } from './lib/api'
-import { runPipeline, type PipelineState } from './lib/pipeline'
+import { API_BASE_URL, fetchHealth, fetchLiveState, submitComplaint } from './lib/api'
+import {
+  initialSteps,
+  runPipeline,
+  stepsFromServerResult,
+  type PipelineState,
+} from './lib/pipeline'
 import { buildSeedState, DEFAULT_THRESHOLD } from './lib/seed'
 import type { PipelineResult, TraceStep } from './types'
 import './App.css'
@@ -23,6 +28,11 @@ function App() {
   const [running, setRunning] = useState(false)
   const [freshReportId, setFreshReportId] = useState<string | null>(null)
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  /** The server's threshold when it accepts submissions; null otherwise. */
+  const [serverThreshold, setServerThreshold] = useState<number | null>(null)
+
+  const liveIngest = source === 'live' && serverThreshold !== null
 
   // StrictMode double-mounts in dev; seeding twice would duplicate the corpus.
   const bootstrapped = useRef(false)
@@ -34,12 +44,18 @@ function App() {
     let cancelled = false
     const bootstrap = async () => {
       try {
-        const live = await fetchLiveState()
+        const [live, health] = await Promise.all([
+          fetchLiveState(),
+          fetchHealth().catch(() => null),
+        ])
         if (cancelled) return
-        // An empty database is less useful to look at than the seed corpus.
-        if (live.complaints.length > 0 || live.reports.length > 0) {
+        const ingest = health?.ingest && health.similarityThreshold !== null
+        // An empty database is less useful to look at than the seed corpus,
+        // unless the server can fill it from here.
+        if (ingest || live.complaints.length > 0 || live.reports.length > 0) {
           setState(live)
           setSource('live')
+          if (ingest) setServerThreshold(health.similarityThreshold)
           return
         }
       } catch {
@@ -63,6 +79,29 @@ function App() {
     setResult(null)
     setSteps([])
     setFreshReportId(null)
+    setError(null)
+
+    if (liveIngest) {
+      const pending = initialSteps()
+      pending[0].state = 'running'
+      setSteps(pending)
+      try {
+        const live = await submitComplaint(text)
+        setState(await fetchLiveState())
+        setResult(live)
+        setSteps(stepsFromServerResult(live, live.similarityThreshold))
+        setFreshReportId(live.reportId)
+      } catch (err) {
+        setSteps([])
+        setError(
+          `Server pipeline failed: ${err instanceof Error ? err.message : String(err)}. ` +
+            'Nothing was linked; check the server logs.',
+        )
+      } finally {
+        setRunning(false)
+      }
+      return
+    }
 
     const run = await runPipeline(text, state, {
       similarityThreshold: threshold,
@@ -82,6 +121,7 @@ function App() {
     setResult(null)
     setSelectedReportId(null)
     setFreshReportId(null)
+    setError(null)
     const seeded = await buildSeedState()
     setState(seeded)
     setSource('simulated')
@@ -126,11 +166,12 @@ function App() {
         <div className="col">
           <Composer
             disabled={running || source === 'loading'}
-            threshold={threshold}
+            threshold={liveIngest ? serverThreshold : threshold}
+            live={liveIngest}
             onThresholdChange={setThreshold}
             onSubmit={handleSubmit}
           />
-          <TraceView steps={steps} result={result} running={running} />
+          <TraceView steps={steps} result={result} running={running} error={error} />
         </div>
         <ReportList
           reports={state.reports}

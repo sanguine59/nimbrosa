@@ -60,7 +60,7 @@ function delay(ms: number): Promise<void> {
 }
 
 /** Ordered trace scaffold; stages resolve to done/skipped as the run proceeds. */
-function initialSteps(): TraceStep[] {
+export function initialSteps(): TraceStep[] {
   const stages: TraceStage[] = ['ingest', 'embed', 'search', 'match', 'structure', 'persist']
   return stages.map((stage) => ({ stage, state: 'pending', label: STAGE_LABELS[stage] }))
 }
@@ -193,4 +193,37 @@ export async function runPipeline(
     state: { complaints, reports: [report, ...state.reports] },
     steps,
   }
+}
+
+/**
+ * The server runs the pipeline in one request and does not stream progress, so
+ * a live trace is reconstructed from the outcome once it returns.
+ */
+export function stepsFromServerResult(result: PipelineResult, threshold: number): TraceStep[] {
+  const steps = initialSteps()
+  const set = (stage: TraceStage, state: TraceStep['state'], detail: string) => {
+    const step = steps.find((candidate) => candidate.stage === stage)
+    if (step) Object.assign(step, { state, detail })
+  }
+
+  set('ingest', 'done', `complaint ${result.complaintId.slice(0, 8)} · server`)
+  set('embed', 'done', 'input_vector stored by the embedding model')
+  set(
+    'search',
+    'done',
+    result.similarity === null
+      ? 'no reports yet — corpus is empty'
+      : `nearest ${result.similarity.toFixed(3)} vs threshold ${threshold.toFixed(2)}`,
+  )
+
+  if (result.outcome === 'matched') {
+    set('match', 'done', `report ${result.reportId.slice(0, 8)} match_count +1`)
+    set('structure', 'skipped', 'no LLM call needed — deduped')
+    set('persist', 'done', 'raw_complaints row updated')
+  } else {
+    set('match', 'skipped', 'below threshold — treated as distinct')
+    set('structure', 'done', 'structured by the LLM')
+    set('persist', 'done', `report ${result.reportId.slice(0, 8)} created`)
+  }
+  return steps
 }

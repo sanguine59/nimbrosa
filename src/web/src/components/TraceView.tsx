@@ -4,6 +4,7 @@ interface TraceViewProps {
   steps: TraceStep[]
   result: PipelineResult | null
   running: boolean
+  error: string | null
 }
 
 const STATE_GLYPH: Record<TraceStep['state'], string> = {
@@ -13,13 +14,19 @@ const STATE_GLYPH: Record<TraceStep['state'], string> = {
   skipped: '—',
 }
 
-export function TraceView({ steps, result, running }: TraceViewProps) {
+export function TraceView({ steps, result, running, error }: TraceViewProps) {
   return (
     <section className="panel trace">
       <header className="panel-head">
         <h2>Pipeline trace</h2>
         <p className="muted">Each step mirrors a stage of processRawComplaint().</p>
       </header>
+
+      {error && (
+        <p className="notice notice-error" role="alert">
+          {error}
+        </p>
+      )}
 
       {steps.length === 0 ? (
         <p className="empty">Send a complaint to watch it move through the pipeline.</p>

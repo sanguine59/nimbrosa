@@ -1,11 +1,11 @@
 /**
- * Read-only client for the backend in src/api.ts. When that server is running
- * the dashboard hydrates from real rows; otherwise the app stays in simulation
- * mode. The endpoints are GET-only, so submitting a complaint always runs
- * against the local simulation.
+ * Client for the backend in src/serve.ts. When that server is running the
+ * dashboard hydrates from real rows; otherwise the app stays in simulation
+ * mode. Submitting a complaint goes to the server only when /api/health says
+ * dashboard ingest is enabled (UI_INGEST=true); otherwise it runs locally.
  */
 
-import type { ProcessedReport, RawComplaint } from '../types'
+import type { PipelineResult, ProcessedReport, RawComplaint } from '../types'
 import type { ComplaintRecord, PipelineState, ReportRecord } from './pipeline'
 import { embed } from './embedding'
 
@@ -18,19 +18,55 @@ export const API_BASE_URL =
   (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '/api'
 
 const TIMEOUT_MS = 2500
+/** A live submit waits on an embedding call and possibly an LLM call. */
+const SUBMIT_TIMEOUT_MS = 90_000
 
-async function getJson<T>(path: string): Promise<T> {
+async function requestJson<T>(path: string, init: RequestInit = {}, timeoutMs = TIMEOUT_MS): Promise<T> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const response = await fetch(`${API_BASE_URL}${path}`, { signal: controller.signal })
+    const response = await fetch(`${API_BASE_URL}${path}`, { ...init, signal: controller.signal })
     if (!response.ok) {
-      throw new Error(`${path} responded ${response.status}`)
+      const body = (await response.json().catch(() => null)) as { error?: string } | null
+      throw new Error(body?.error ?? `${path} responded ${response.status}`)
     }
     return (await response.json()) as T
   } finally {
     clearTimeout(timer)
   }
+}
+
+const getJson = <T,>(path: string) => requestJson<T>(path)
+
+export interface Health {
+  ok: boolean
+  database: boolean
+  webhook: boolean
+  /** True when POST /complaints runs the real pipeline. */
+  ingest: boolean
+  /** The server's SIMILARITY_THRESHOLD; null when ingest is off. */
+  similarityThreshold: number | null
+}
+
+export function fetchHealth(): Promise<Health> {
+  return getJson<Health>('/health')
+}
+
+export interface LiveSubmitResult extends PipelineResult {
+  similarityThreshold: number
+}
+
+/** Runs the server pipeline on one complaint and returns its outcome. */
+export function submitComplaint(text: string): Promise<LiveSubmitResult> {
+  return requestJson<LiveSubmitResult>(
+    '/complaints',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    },
+    SUBMIT_TIMEOUT_MS,
+  )
 }
 
 /**

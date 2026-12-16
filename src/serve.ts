@@ -7,6 +7,7 @@
  *   GET  /api/health       -> which capabilities are actually wired up
  *   GET  /api/raw          -> raw_complaints
  *   GET  /api/processed    -> processed_reports
+ *   POST /api/complaints   -> run the pipeline now (dashboard; UI_INGEST=true)
  *   POST /api/webhook      -> signature-verified ingest (queued via pg-boss)
  *
  * Each capability degrades on its own: with no database the API routes answer
@@ -20,7 +21,16 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
+import {
+  resolveEmbeddingConfig,
+  resolveLLMConfig,
+  resolvePipelineConfig,
+  type EmbeddingConfig,
+  type LLMConfig,
+  type PipelineConfig,
+} from './config.js';
 import { createPool, getProcessed, getRaw } from './db.js';
+import { processRawComplaint } from './pipeline.js';
 
 const PORT = Number(process.env.PORT) || 4040;
 
@@ -104,10 +114,48 @@ async function serveStatic(
   createReadStream(filePath).pipe(res);
 }
 
-async function readBody(req: IncomingMessage): Promise<string> {
+/** Complaints longer than this are rejected rather than embedded. */
+const MAX_COMPLAINT_CHARS = 4_000;
+/** Request bodies are capped well above that, to allow for JSON escaping. */
+const MAX_BODY_BYTES = 64 * 1024;
+
+class BodyTooLargeError extends Error {}
+
+async function readBody(req: IncomingMessage, limit = MAX_BODY_BYTES): Promise<string> {
   const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk as Buffer);
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > limit) throw new BodyTooLargeError();
+    chunks.push(chunk as Buffer);
+  }
   return Buffer.concat(chunks).toString('utf8');
+}
+
+/**
+ * Synchronous ingest for the dashboard's composer. Unlike the webhook it has
+ * no signature, and every call can cost an embedding and an LLM request, so it
+ * is opt-in: UI_INGEST=true, plus a database and a pipeline config that
+ * resolves. Turn it on only where the server is not open to strangers.
+ */
+interface IngestSupport {
+  embeddingConfig: EmbeddingConfig;
+  llmConfig: LLMConfig;
+  pipelineConfig: PipelineConfig;
+}
+
+function initIngest(): IngestSupport | null {
+  if (process.env.UI_INGEST !== 'true' || !process.env.DATABASE_URL) return null;
+  try {
+    return {
+      embeddingConfig: resolveEmbeddingConfig(),
+      llmConfig: resolveLLMConfig(),
+      pipelineConfig: resolvePipelineConfig(),
+    };
+  } catch (err) {
+    console.warn(`dashboard ingest disabled: ${err instanceof Error ? err.message : err}`);
+    return null;
+  }
 }
 
 /** Enqueues verified webhook payloads. Absent when the secret is unset. */
@@ -170,13 +218,62 @@ async function handleApi(
   pathname: string,
   pool: pg.Pool,
   webhook: WebhookSupport | null,
+  ingest: IngestSupport | null,
 ): Promise<boolean> {
   if (req.method === 'GET' && pathname === '/api/health') {
     sendJson(res, 200, {
       ok: true,
       database: Boolean(process.env.DATABASE_URL),
       webhook: Boolean(webhook),
+      ingest: Boolean(ingest),
+      // The dashboard shows this in place of its local threshold slider.
+      similarityThreshold: ingest?.pipelineConfig.similarityThreshold ?? null,
     });
+    return true;
+  }
+
+  if (pathname === '/api/complaints') {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'method not allowed' });
+      return true;
+    }
+    if (!ingest) {
+      sendJson(res, 503, { error: 'dashboard ingest not enabled (UI_INGEST=true)' });
+      return true;
+    }
+
+    let text: string;
+    try {
+      const parsed = JSON.parse(await readBody(req)) as { text?: unknown };
+      if (typeof parsed.text !== 'string' || !parsed.text.trim()) {
+        sendJson(res, 400, { error: 'body must be { "text": "<complaint>" }' });
+        return true;
+      }
+      text = parsed.text.trim();
+    } catch (err) {
+      const status = err instanceof BodyTooLargeError ? 413 : 400;
+      sendJson(res, status, { error: status === 413 ? 'body too large' : 'malformed request' });
+      return true;
+    }
+
+    if (text.length > MAX_COMPLAINT_CHARS) {
+      sendJson(res, 413, { error: `complaint exceeds ${MAX_COMPLAINT_CHARS} characters` });
+      return true;
+    }
+
+    try {
+      const result = await processRawComplaint(text, { pool, ...ingest });
+      sendJson(res, 200, {
+        outcome: result.outcome,
+        complaintId: result.complaintId,
+        reportId: result.reportId,
+        similarity: result.outcome === 'matched' ? result.similarity : result.nearestSimilarity,
+        similarityThreshold: ingest.pipelineConfig.similarityThreshold,
+      });
+    } catch (err) {
+      console.error(err);
+      sendJson(res, 502, { error: 'pipeline failed' });
+    }
     return true;
   }
 
@@ -202,7 +299,13 @@ async function handleApi(
       return true;
     }
 
-    const rawBody = await readBody(req);
+    let rawBody: string;
+    try {
+      rawBody = await readBody(req);
+    } catch {
+      sendJson(res, 413, { error: 'body too large' });
+      return true;
+    }
     try {
       webhook.verify(req.headers as Record<string, string>, rawBody);
     } catch {
@@ -236,6 +339,7 @@ async function handleApi(
 async function main(): Promise<void> {
   const pool = createPool();
   const webhook = await initWebhook();
+  const ingest = initIngest();
   const webRoot = await resolveWebRoot();
 
   const server = createServer((req, res) => {
@@ -243,7 +347,7 @@ async function main(): Promise<void> {
       const pathname = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`).pathname;
 
       try {
-        if (await handleApi(req, res, pathname, pool, webhook)) return;
+        if (await handleApi(req, res, pathname, pool, webhook, ingest)) return;
 
         if (!webRoot) {
           sendJson(res, 503, {
@@ -270,6 +374,7 @@ async function main(): Promise<void> {
     console.log(`nimbrosa listening on http://localhost:${PORT}`);
     console.log(`  frontend  ${webRoot ? 'served from ' + webRoot : 'NOT BUILT (api only)'}`);
     console.log(`  read api  /api/raw, /api/processed`);
+    console.log(`  ingest    ${ingest ? 'POST /api/complaints' : 'disabled (needs UI_INGEST=true + pipeline config)'}`);
     console.log(`  webhook   ${webhook ? 'POST /api/webhook' : 'disabled (needs WEBHOOK_SECRET_KEY + DATABASE_URL)'}`);
   });
 }
