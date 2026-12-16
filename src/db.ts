@@ -3,6 +3,9 @@ import type { StructuredReport } from './llm-client.js';
 
 export type ComplaintStatus = 'pending' | 'matched' | 'new_report_created';
 
+export const REPORT_STATUSES = ['open', 'in_progress', 'resolved'] as const;
+export type ReportStatus = (typeof REPORT_STATUSES)[number];
+
 export interface SimilarityMatch {
   reportId: string;
   similarity: number;
@@ -96,9 +99,14 @@ export async function linkComplaintToReport(
       `UPDATE raw_complaints SET processed_report_id = $1, status = 'matched' WHERE id = $2`,
       [reportId, complaintId],
     );
-    await client.query(`UPDATE processed_reports SET match_count = match_count + 1 WHERE id = $1`, [
-      reportId,
-    ]);
+    // A new complaint about a resolved issue means it is back: reopen it.
+    await client.query(
+      `UPDATE processed_reports
+          SET match_count = match_count + 1,
+              status = CASE WHEN status = 'resolved' THEN 'open' ELSE status END
+        WHERE id = $1`,
+      [reportId],
+    );
     await client.query('COMMIT');
   } catch (err) {
     await client.query('ROLLBACK');
@@ -139,6 +147,7 @@ interface Processed {
   canonical_summary: string;
   created_at: string;  
   match_count: number;
+  status: ReportStatus;
 }
 
 export async function getProcessed(pool: pg.Pool): Promise<Processed[]> {
@@ -146,7 +155,7 @@ export async function getProcessed(pool: pg.Pool): Promise<Processed[]> {
   try {
     await client.query('BEGIN');
     const { rows } = await client.query<Processed> (
-      `SELECT id, structured_report, canonical_summary, created_at, match_count FROM processed_reports`
+      `SELECT id, structured_report, canonical_summary, created_at, match_count, status FROM processed_reports`
     );
     await client.query('COMMIT');
     return rows;
@@ -156,4 +165,17 @@ export async function getProcessed(pool: pg.Pool): Promise<Processed[]> {
   } finally {
     client.release();
   }
+}
+
+/** Returns false when no report has that id. */
+export async function updateReportStatus(
+  pool: pg.Pool,
+  reportId: string,
+  status: ReportStatus,
+): Promise<boolean> {
+  const { rowCount } = await pool.query(`UPDATE processed_reports SET status = $1 WHERE id = $2`, [
+    status,
+    reportId,
+  ]);
+  return (rowCount ?? 0) > 0;
 }

@@ -7,6 +7,11 @@ export type Sentiment = 'negative' | 'neutral' | 'positive'
 
 export type ComplaintStatus = 'pending' | 'matched' | 'new_report_created'
 
+export const REPORT_STATUSES = ['open', 'in_progress', 'resolved'] as const
+
+/** Triage state of a report; a new match on a resolved one reopens it. */
+export type ReportStatus = (typeof REPORT_STATUSES)[number]
+
 export interface StructuredReport {
   title: string
   category: string
@@ -28,6 +33,7 @@ export interface ProcessedReport {
   canonical_summary: string
   created_at: string
   match_count: number
+  status: ReportStatus
 }
 
 /** One step of the pipeline, surfaced so the UI can narrate what happened. */

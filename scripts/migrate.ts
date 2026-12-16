@@ -26,7 +26,11 @@ async function main(): Promise<void> {
       'CREATE TABLE IF NOT EXISTS schema_migrations (filename text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())',
     );
 
-    const files = (await readdir(MIGRATIONS_DIR)).filter((f) => f.endsWith('.sql')).sort();
+    // init.sql predates numbered migrations and creates the tables they alter,
+    // so it runs first; the rest apply in name order (002_..., 003_...).
+    const files = (await readdir(MIGRATIONS_DIR))
+      .filter((f) => f.endsWith('.sql'))
+      .sort((a, b) => (a === 'init.sql' ? -1 : b === 'init.sql' ? 1 : a.localeCompare(b)));
     for (const file of files) {
       const { rowCount } = await client.query(
         'SELECT 1 FROM schema_migrations WHERE filename = $1',

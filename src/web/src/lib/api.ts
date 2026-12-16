@@ -5,7 +5,7 @@
  * dashboard ingest is enabled (UI_INGEST=true); otherwise it runs locally.
  */
 
-import type { PipelineResult, ProcessedReport, RawComplaint } from '../types'
+import type { PipelineResult, ProcessedReport, RawComplaint, ReportStatus } from '../types'
 import type { ComplaintRecord, PipelineState, ReportRecord } from './pipeline'
 import { embed } from './embedding'
 
@@ -83,6 +83,8 @@ export async function fetchLiveState(): Promise<PipelineState> {
   const reports: ReportRecord[] = processed.map((report) => ({
     ...report,
     match_count: Number(report.match_count ?? 0),
+    // Absent until migrations/002_report_status.sql has been applied.
+    status: report.status ?? 'open',
     summary_vector: embed(report.canonical_summary),
   }))
 
@@ -98,4 +100,13 @@ export async function fetchLiveState(): Promise<PipelineState> {
   reports.sort((a, b) => byNewest({ at: a.created_at }, { at: b.created_at }))
 
   return { complaints, reports }
+}
+
+/** Sets a report's triage status on the server. */
+export async function updateReportStatus(id: string, status: ReportStatus): Promise<void> {
+  await requestJson(`/reports/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status }),
+  })
 }

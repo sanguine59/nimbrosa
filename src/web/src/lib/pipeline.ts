@@ -142,7 +142,12 @@ export async function runPipeline(
     complaint.processed_report_id = match.report.id
     const reports = state.reports.map((report) =>
       report.id === match.report.id
-        ? { ...report, match_count: report.match_count + 1 }
+        ? {
+            ...report,
+            match_count: report.match_count + 1,
+            // Same rule as the server: a new match reopens a resolved issue.
+            status: report.status === 'resolved' ? 'open' : report.status,
+          }
         : report,
     )
 
@@ -177,6 +182,7 @@ export async function runPipeline(
     canonical_summary: canonicalSummary,
     created_at: new Date().toISOString(),
     match_count: 0,
+    status: 'open',
     summary_vector: embed(canonicalSummary),
   }
   complaint.status = 'new_report_created'

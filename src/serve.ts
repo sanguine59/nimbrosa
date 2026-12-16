@@ -8,6 +8,7 @@
  *   GET  /api/raw          -> raw_complaints
  *   GET  /api/processed    -> processed_reports
  *   POST /api/complaints   -> run the pipeline now (dashboard; UI_INGEST=true)
+ *   PATCH /api/reports/:id -> set a report's triage status (UI_INGEST=true)
  *   POST /api/webhook      -> signature-verified ingest (queued via pg-boss)
  *
  * Each capability degrades on its own: with no database the API routes answer
@@ -29,7 +30,14 @@ import {
   type LLMConfig,
   type PipelineConfig,
 } from './config.js';
-import { createPool, getProcessed, getRaw } from './db.js';
+import {
+  createPool,
+  getProcessed,
+  getRaw,
+  REPORT_STATUSES,
+  updateReportStatus,
+  type ReportStatus,
+} from './db.js';
 import { processRawComplaint } from './pipeline.js';
 
 const PORT = Number(process.env.PORT) || 4040;
@@ -132,11 +140,14 @@ async function readBody(req: IncomingMessage, limit = MAX_BODY_BYTES): Promise<s
   return Buffer.concat(chunks).toString('utf8');
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * Synchronous ingest for the dashboard's composer. Unlike the webhook it has
  * no signature, and every call can cost an embedding and an LLM request, so it
  * is opt-in: UI_INGEST=true, plus a database and a pipeline config that
- * resolves. Turn it on only where the server is not open to strangers.
+ * resolves. Turn it on only where the server is not open to strangers. The
+ * same flag gates the dashboard's other write, triage status changes.
  */
 interface IngestSupport {
   embeddingConfig: EmbeddingConfig;
@@ -324,6 +335,46 @@ async function handleApi(
     } catch (err) {
       console.error(err);
       sendJson(res, 400, { error: 'malformed request' });
+    }
+    return true;
+  }
+
+  const reportMatch = /^\/api\/reports\/([^/]+)$/.exec(pathname);
+  if (reportMatch) {
+    if (req.method !== 'PATCH') {
+      sendJson(res, 405, { error: 'method not allowed' });
+      return true;
+    }
+    if (!ingest) {
+      sendJson(res, 503, { error: 'dashboard writes not enabled (UI_INGEST=true)' });
+      return true;
+    }
+
+    const reportId = reportMatch[1];
+    if (!UUID_PATTERN.test(reportId)) {
+      sendJson(res, 404, { error: 'report not found' });
+      return true;
+    }
+
+    let status: ReportStatus;
+    try {
+      const parsed = JSON.parse(await readBody(req)) as { status?: unknown };
+      if (!REPORT_STATUSES.includes(parsed.status as ReportStatus)) {
+        sendJson(res, 400, { error: `status must be one of ${REPORT_STATUSES.join(', ')}` });
+        return true;
+      }
+      status = parsed.status as ReportStatus;
+    } catch {
+      sendJson(res, 400, { error: 'malformed request' });
+      return true;
+    }
+
+    try {
+      const found = await updateReportStatus(pool, reportId, status);
+      sendJson(res, found ? 200 : 404, found ? { id: reportId, status } : { error: 'report not found' });
+    } catch (err) {
+      console.error(err);
+      sendJson(res, 503, { error: 'database unavailable' });
     }
     return true;
   }

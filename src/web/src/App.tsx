@@ -4,7 +4,13 @@ import { RawFeed } from './components/RawFeed'
 import { ReportList } from './components/ReportList'
 import { Stats } from './components/Stats'
 import { TraceView } from './components/TraceView'
-import { API_BASE_URL, fetchHealth, fetchLiveState, submitComplaint } from './lib/api'
+import {
+  API_BASE_URL,
+  fetchHealth,
+  fetchLiveState,
+  submitComplaint,
+  updateReportStatus,
+} from './lib/api'
 import {
   initialSteps,
   runPipeline,
@@ -12,7 +18,7 @@ import {
   type PipelineState,
 } from './lib/pipeline'
 import { buildSeedState, DEFAULT_THRESHOLD } from './lib/seed'
-import type { PipelineResult, TraceStep } from './types'
+import type { PipelineResult, ReportStatus, TraceStep } from './types'
 import './App.css'
 
 type Source = 'loading' | 'live' | 'simulated'
@@ -115,6 +121,27 @@ function App() {
     setRunning(false)
   }
 
+  const setReportStatus = (id: string, status: ReportStatus) =>
+    setState((current) => ({
+      ...current,
+      reports: current.reports.map((report) => (report.id === id ? { ...report, status } : report)),
+    }))
+
+  // Optimistic: the card changes at once and reverts if the server refuses.
+  const handleStatusChange = async (id: string, status: ReportStatus) => {
+    const previous = state.reports.find((report) => report.id === id)?.status
+    if (!previous || previous === status) return
+    setReportStatus(id, status)
+    if (!liveIngest) return
+
+    try {
+      await updateReportStatus(id, status)
+    } catch (err) {
+      setReportStatus(id, previous)
+      setError(`Status not saved: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
   const handleReset = async () => {
     setRunning(true)
     setSteps([])
@@ -178,6 +205,8 @@ function App() {
           highlightId={freshReportId}
           selectedId={selectedReportId}
           onSelect={setSelectedReportId}
+          // Live without write access shows status but cannot change it.
+          onStatusChange={source === 'live' && !liveIngest ? undefined : handleStatusChange}
         />
       </div>
 
