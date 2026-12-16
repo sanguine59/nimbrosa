@@ -4,6 +4,7 @@ import { RawFeed } from './components/RawFeed'
 import { ReportList } from './components/ReportList'
 import { Stats } from './components/Stats'
 import { TraceView } from './components/TraceView'
+import { Trends } from './components/Trends'
 import {
   API_BASE_URL,
   fetchHealth,
@@ -209,6 +210,8 @@ function App() {
           onStatusChange={source === 'live' && !liveIngest ? undefined : handleStatusChange}
         />
       </div>
+
+      <Trends state={state} onSelectReport={setSelectedReportId} />
 
       <RawFeed
         complaints={state.complaints}

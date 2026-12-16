@@ -640,3 +640,174 @@
   color: var(--accent);
   border-color: var(--accent-border);
 }
+
+/* --- trends ------------------------------------------------------------- */
+
+/* Chart marks get their own token: the dark-mode accent is too light for a
+   data mark (validated L 0.48-0.70 on the dark surface), so dark steps down. */
+.trends {
+  --series: #aa3bff;
+
+  @media (prefers-color-scheme: dark) {
+    --series: #b46ff5;
+  }
+
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 28px;
+
+  @media (max-width: 1024px) {
+    grid-template-columns: 1fr;
+  }
+}
+
+.trends-col {
+  min-width: 0;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.meter-table {
+  width: 100%;
+  border-collapse: collapse;
+
+  th,
+  td {
+    padding: 6px 12px 6px 0;
+    vertical-align: middle;
+  }
+  td:last-child {
+    padding-right: 0;
+  }
+}
+
+.meter-name {
+  font-size: 14px;
+  font-weight: 400;
+  text-align: left;
+  color: var(--text-h);
+  width: 34%;
+  overflow-wrap: anywhere;
+}
+
+.meter-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.meter-track {
+  flex: 1;
+  height: 8px;
+  min-width: 40px;
+}
+
+/* Thin bar anchored at the baseline, rounded only at its data end. */
+.meter-bar {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  background: var(--series);
+  border-radius: 0 4px 4px 0;
+}
+
+.meter-value {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text-h);
+  font-variant-numeric: tabular-nums;
+  min-width: 2ch;
+  text-align: right;
+}
+
+.spark-cell {
+  width: 120px;
+}
+
+.spark {
+  display: block;
+}
+
+.spark-base {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.spark-line {
+  fill: none;
+  stroke: var(--series);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.spark-hit {
+  fill: transparent;
+
+  &:hover {
+    fill: var(--accent-bg);
+  }
+}
+
+.recurring {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.recurring-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr);
+  grid-template-areas:
+    'name bar'
+    'meta bar';
+  column-gap: 12px;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 6px 8px;
+  cursor: pointer;
+
+  &:hover {
+    border-color: var(--accent-border);
+  }
+  &:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  .meter-cell {
+    grid-area: bar;
+  }
+}
+
+.recurring-name {
+  grid-area: name;
+  font-size: 14px;
+  color: var(--text-h);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recurring-meta {
+  grid-area: meta;
+  font-family: var(--mono);
+  font-size: 11px;
+}
